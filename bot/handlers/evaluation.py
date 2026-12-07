@@ -37,7 +37,7 @@ async def _fetch_recent_logs() -> str:
     return "\n".join(lines)
 
 
-async def _run_evaluation(answer_target: Message, user_id: int, question: str | None) -> None:
+async def run_evaluation(answer_target: Message, user_id: int, question: str | None) -> None:
     logs_text = await _fetch_recent_logs()
     if not logs_text:
         await answer_target.answer(
@@ -73,7 +73,7 @@ async def _run_evaluation(answer_target: Message, user_id: int, question: str | 
 @router.callback_query(EvalCB.filter(F.action == "quick"))
 async def quick_evaluation(callback: CallbackQuery) -> None:
     await callback.answer("Думаю над оценкой…")
-    await _run_evaluation(callback.message, callback.from_user.id, question=None)
+    await run_evaluation(callback.message, callback.from_user.id, question=None)
 
 
 @router.callback_query(EvalCB.filter(F.action == "ask"))
@@ -89,4 +89,4 @@ async def ask_with_question(message: Message, state: FSMContext) -> None:
         await message.answer("Пришли вопрос текстом.")
         return
     await state.clear()
-    await _run_evaluation(message, message.from_user.id, question=message.text)
+    await run_evaluation(message, message.from_user.id, question=message.text)

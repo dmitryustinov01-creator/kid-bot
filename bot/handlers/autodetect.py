@@ -10,6 +10,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.claude_client import classify_category
+from bot.handlers.evaluation import run_evaluation
 from bot.handlers.logs import parse_growth, store_log
 from bot.keyboards import CATEGORY_TITLES, category_only_kb, main_menu_kb
 from bot.states import PendingLogStates
@@ -61,6 +62,12 @@ async def auto_detect(message: Message, state: FSMContext) -> None:
             message, message.from_user.id, message.from_user.first_name,
             "growth", note, weight_kg, height_cm,
         )
+        return
+
+    if text.rstrip().endswith("?"):
+        # Вопрос, а не запись для дневника — тот же путь, что и кнопка
+        # "❓ Спросить Клода", только без необходимости сначала её нажимать.
+        await run_evaluation(message, message.from_user.id, question=text)
         return
 
     await message.bot.send_chat_action(message.chat.id, "typing")

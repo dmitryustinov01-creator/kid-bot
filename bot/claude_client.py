@@ -15,6 +15,14 @@ from bot.config import (
 
 _client = AsyncAnthropic(api_key=ANTHROPIC_API_KEY)
 
+
+def _extract_text(content_blocks) -> str:
+    """response.content[0] не всегда текстовый блок — например, с thinking-блоком
+    впереди content[0] оказывается ThinkingBlock без .text, и .text кидает
+    AttributeError. Берём именно текстовые блоки, откуда бы они ни шли в списке."""
+    parts = [block.text for block in content_blocks if getattr(block, "type", None) == "text"]
+    return "\n".join(parts).strip()
+
 # Жёстко прописано: не ставить диагнозов, не считать точные перцентили (это
 # задача для таблиц ВОЗ и кода, а не для LLM), при тревожных признаках —
 # отправлять к педиатру, а не оценивать серьёзность самостоятельно.
@@ -71,7 +79,7 @@ async def evaluate(logs_text: str, question: str | None = None) -> str:
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": "\n".join(user_parts)}],
     )
-    return response.content[0].text
+    return _extract_text(response.content)
 
 
 # "growth" сюда намеренно не входит: эта категория должна попадать в БД только
@@ -95,7 +103,7 @@ async def classify_category(text: str) -> str:
     на "behavior" как самый безопасный общий вариант."""
     response = await _client.messages.create(
         model=CLASSIFIER_MODEL,
-        max_tokens=8,
+        max_tokens=64,
         system=(
             "Ты классифицируешь короткую заметку родителей о ребёнке в ровно одну "
             f"категорию:\n{_CATEGORY_HINTS}\n\n"
@@ -103,7 +111,7 @@ async def classify_category(text: str) -> str:
         ),
         messages=[{"role": "user", "content": text}],
     )
-    guess = response.content[0].text.strip().lower()
+    guess = _extract_text(response.content).strip().lower()
     return guess if guess in _CLASSIFIABLE_CATEGORIES else "behavior"
 
 
@@ -144,4 +152,4 @@ async def describe_photo(image_bytes: bytes, caption: str | None = None) -> str:
             }
         ],
     )
-    return response.content[0].text
+    return _extract_text(response.content)
