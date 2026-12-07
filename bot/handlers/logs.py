@@ -4,13 +4,16 @@ from datetime import datetime, timezone
 
 from aiogram import Router
 from aiogram.filters import Command, CommandStart
+from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from bot.claude_client import describe_photo
+from bot.claude_client import describe_photo, process_message
 from bot.config import ALLOWED_USER_IDS
 from bot.database import get_connection
-from bot.keyboards import CATEGORY_TITLES, CategoryCB, main_menu_kb
+from bot.handlers.evaluation import fetch_recent_logs
+from bot.keyboards import CATEGORY_TITLES, CategoryCB, category_only_kb, main_menu_kb
 from bot.states import LogStates
 
 router = Router(name="logs")
@@ -122,14 +125,61 @@ async def store_log(
     return log_id
 
 
+class FixCB(CallbackData, prefix="fix"):
+    log_id: int
+
+
+def _fix_kb(log_id: int) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✏️ Не та категория — исправить", callback_data=FixCB(log_id=log_id))
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+async def handle_claude_result(message: Message, result: dict, fallback_reply: str) -> None:
+    """Общая логика для свободного ввода, что в автоопределении, что в ручном
+    вводе после выбора категории кнопкой: если Клод не нашёл, что сохранять
+    (чистый вопрос) — просто отвечаем его текстом; если нашёл — сохраняем с его
+    же ответом как подтверждением и кнопкой лёгкой коррекции категории."""
+    entry = result.get("entry")
+    reply = result.get("reply") or fallback_reply
+    if not entry:
+        await message.answer(reply, reply_markup=main_menu_kb())
+        return
+    category = entry.get("category") or "behavior"
+    if category not in CATEGORY_TITLES:
+        category = "behavior"
+    await store_log(
+        message,
+        message.from_user.id,
+        message.from_user.first_name,
+        category,
+        entry.get("note") or fallback_reply,
+        entry.get("weight_kg"),
+        entry.get("height_cm"),
+        entry.get("occurred_at"),
+        confirmation=reply,
+        reply_markup_factory=_fix_kb,
+    )
+
+
+@router.callback_query(FixCB.filter())
+async def fix_category(callback: CallbackQuery, callback_data: FixCB, state: FSMContext) -> None:
+    # log_id остаётся в state — start_log() подхватит его и обновит категорию
+    # уже сохранённой записи, не создавая новую.
+    await state.update_data(fix_log_id=callback_data.log_id)
+    await callback.message.edit_text("Какая категория на самом деле?", reply_markup=category_only_kb())
+    await callback.answer()
+
+
 @router.message(LogStates.waiting_for_note)
 async def save_log(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     category = data["category"]
-    weight_kg: float | None = None
-    height_cm: float | None = None
 
     if category == "growth":
+        # Рост/вес после явного выбора категории — намеренно оставлен строгим
+        # парсером, без Клода: это самый частый ввод, незачем тратить вызов.
         parsed = parse_growth(message.text) if message.text else None
         if parsed is None:
             await message.answer(
@@ -139,7 +189,14 @@ async def save_log(message: Message, state: FSMContext) -> None:
             return
         weight_kg, height_cm = parsed
         note = f"Вес {weight_kg:g} кг, рост {height_cm:g} см"
-    elif message.photo:
+        await state.clear()
+        await store_log(
+            message, message.from_user.id, message.from_user.first_name,
+            category, note, weight_kg, height_cm,
+        )
+        return
+
+    if message.photo:
         photo = message.photo[-1]
         image_buf = await message.bot.download(photo.file_id)
         await message.bot.send_chat_action(message.chat.id, "typing")
@@ -151,14 +208,31 @@ async def save_log(message: Message, state: FSMContext) -> None:
                 "Проверь ANTHROPIC_API_KEY и баланс кредитов, или опиши текстом."
             )
             raise
-        note = f"[Фото] {description}"
-    elif message.text:
-        note = message.text
-    else:
-        await message.answer("Пришли текстом или фото.")
+        await state.clear()
+        await store_log(
+            message, message.from_user.id, message.from_user.first_name,
+            category, f"[Фото] {description}",
+        )
         return
 
-    await state.clear()
-    await store_log(
-        message, message.from_user.id, message.from_user.first_name, category, note, weight_kg, height_cm
-    )
+    if message.text:
+        # Раньше тут текст сохранялся дословно, каким бы он ни был — в том числе
+        # если это оказывался вопрос ("Что я писал про сон?"), а не новая запись.
+        # Теперь — тот же путь через Клода, что и в автоопределении: он сам
+        # отличит вопрос от новой информации и ответит по-человечески в обоих
+        # случаях, а не молча запишет вопрос как заметку.
+        await message.bot.send_chat_action(message.chat.id, "typing")
+        try:
+            history_text = await fetch_recent_logs()
+            result = await process_message(text=message.text, history_text=history_text or None)
+        except Exception as exc:
+            await message.answer(
+                f"Не получилось получить ответ от Клода: {type(exc).__name__}: {str(exc)[:300]}\n\n"
+                "Проверь ANTHROPIC_API_KEY и баланс кредитов."
+            )
+            raise
+        await state.clear()
+        await handle_claude_result(message, result, fallback_reply=message.text)
+        return
+
+    await message.answer("Пришли текстом или фото.")
