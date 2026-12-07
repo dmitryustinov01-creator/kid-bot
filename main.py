@@ -9,7 +9,7 @@ from aiogram.enums import ParseMode
 
 from bot.config import BOT_TOKEN
 from bot.database import close_db, init_db
-from bot.handlers import evaluation, fallback, logs
+from bot.handlers import evaluation, fallback, growth, logs
 from bot.middlewares import AccessMiddleware
 
 logging.basicConfig(level=logging.INFO)
@@ -24,6 +24,7 @@ async def main() -> None:
     dp.message.outer_middleware(AccessMiddleware())
     dp.callback_query.outer_middleware(AccessMiddleware())
     dp.include_router(logs.router)
+    dp.include_router(growth.router)
     dp.include_router(evaluation.router)
     dp.include_router(fallback.router)
 

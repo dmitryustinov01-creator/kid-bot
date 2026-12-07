@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 from datetime import date
 
 from anthropic import AsyncAnthropic
@@ -63,5 +64,45 @@ async def evaluate(logs_text: str, question: str | None = None) -> str:
         max_tokens=1024,
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": "\n".join(user_parts)}],
+    )
+    return response.content[0].text
+
+
+async def describe_photo(image_bytes: bytes, caption: str | None = None) -> str:
+    """Отдаёт фото Клоду с просьбой коротко описать, что на нём видно, по-русски.
+
+    Используется как замена текстовой заметке — результат сохраняется как note,
+    без хранения самого файла (проще и не требует отдельного места в Volume)."""
+    image_b64 = base64.standard_b64encode(image_bytes).decode("ascii")
+
+    prompt = (
+        f"Это фото, которое родители {CHILD_NAME} ({_age_str()}) прислали в дневник "
+        "вместо текстовой заметки. Кратко (2-4 предложения) опиши по-русски, что видно "
+        "на фото, так, как если бы это была запись в дневнике — например, сыпь или другое "
+        "кожное проявление, поза или активность, еда, обстановка. Не ставь диагнозов."
+    )
+    if caption:
+        prompt += f"\n\nПодпись, которую добавили родители: {caption}"
+
+    response = await _client.messages.create(
+        model=ANTHROPIC_MODEL,
+        max_tokens=512,
+        system=SYSTEM_PROMPT,
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "image/jpeg",
+                            "data": image_b64,
+                        },
+                    },
+                    {"type": "text", "text": prompt},
+                ],
+            }
+        ],
     )
     return response.content[0].text

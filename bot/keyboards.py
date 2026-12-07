@@ -26,6 +26,7 @@ def main_menu_kb() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for key, title in CATEGORY_TITLES.items():
         kb.button(text=title, callback_data=CategoryCB(category=key))
+    kb.button(text="📈 Динамика роста", callback_data=EvalCB(action="growth_chart"))
     kb.button(text="📊 Оценка за период", callback_data=EvalCB(action="quick"))
     kb.button(text="❓ Спросить Клода", callback_data=EvalCB(action="ask"))
     kb.adjust(1)

@@ -7,8 +7,21 @@ from bot.config import DB_PATH
 _connection: aiosqlite.Connection | None = None
 
 
+async def _ensure_column(
+    conn: aiosqlite.Connection, table: str, column: str, col_type: str
+) -> None:
+    """Докатывает колонку в уже существующую таблицу, если её там ещё нет.
+
+    Нужно потому, что эта БД уже развёрнута на Railway со старой схемой —
+    CREATE TABLE IF NOT EXISTS её не тронет."""
+    async with conn.execute(f"PRAGMA table_info({table})") as cursor:
+        existing = {row["name"] for row in await cursor.fetchall()}
+    if column not in existing:
+        await conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
+
+
 async def init_db() -> aiosqlite.Connection:
-    """Открывает соединение с БД и создаёт таблицы, если их нет."""
+    """Открывает соединение с БД, создаёт таблицы и докатывает недостающие колонки."""
     global _connection
     _connection = await aiosqlite.connect(DB_PATH)
     _connection.row_factory = aiosqlite.Row
@@ -19,6 +32,8 @@ async def init_db() -> aiosqlite.Connection:
             author_id INTEGER NOT NULL,
             category TEXT NOT NULL,
             note TEXT NOT NULL,
+            weight_kg REAL,
+            height_cm REAL,
             created_at TEXT NOT NULL
         );
 
@@ -34,6 +49,9 @@ async def init_db() -> aiosqlite.Connection:
         );
         """
     )
+    # Апгрейд уже существующей (развёрнутой) БД, в которой этих колонок нет.
+    await _ensure_column(_connection, "logs", "weight_kg", "REAL")
+    await _ensure_column(_connection, "logs", "height_cm", "REAL")
     await _connection.commit()
     return _connection
 
