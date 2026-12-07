@@ -5,13 +5,7 @@ from datetime import date
 
 from anthropic import AsyncAnthropic
 
-from bot.config import (
-    ANTHROPIC_API_KEY,
-    ANTHROPIC_MODEL,
-    CHILD_BIRTH_DATE,
-    CHILD_NAME,
-    CLASSIFIER_MODEL,
-)
+from bot.config import ANTHROPIC_API_KEY, ANTHROPIC_MODEL, CHILD_BIRTH_DATE, CHILD_NAME
 
 _client = AsyncAnthropic(api_key=ANTHROPIC_API_KEY)
 
@@ -22,6 +16,14 @@ def _extract_text(content_blocks) -> str:
     AttributeError. Берём именно текстовые блоки, откуда бы они ни шли в списке."""
     parts = [block.text for block in content_blocks if getattr(block, "type", None) == "text"]
     return "\n".join(parts).strip()
+
+
+def _extract_tool_input(content_blocks, tool_name: str) -> dict | None:
+    for block in content_blocks:
+        if getattr(block, "type", None) == "tool_use" and block.name == tool_name:
+            return dict(block.input)
+    return None
+
 
 # Жёстко прописано: не ставить диагнозов, не считать точные перцентили (это
 # задача для таблиц ВОЗ и кода, а не для LLM), при тревожных признаках —
@@ -48,6 +50,78 @@ Telegram-боте. Тебе передают сырые заметки по ка
 - если данных недостаточно для вывода — так и скажи, не додумывай.
 
 Отвечай по-русски, кратко и по делу, без воды.\
+"""
+
+# Используется для log_entry: Клод одновременно отвечает по-человечески (text-блок)
+# и, если в сообщении есть что сохранить, вызывает этот инструмент со
+# структурированными данными. Заменяет связку classify_category + confirm-card —
+# не нужно гадать категорию дешёвой моделью и спрашивать подтверждение на каждое
+# сообщение.
+LOG_TOOL = {
+    "name": "log_entry",
+    "description": (
+        "Сохранить в дневник структурированные данные, извлечённые из НОВОГО "
+        "сообщения родителя (не из истории, переданной для контекста). Вызывай "
+        "один раз, если в сообщении есть что сохранить. Если сообщение — чистый "
+        "вопрос без новой фактической информации о ребёнке, не вызывай вообще."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "category": {
+                "type": "string",
+                "enum": ["growth", "health", "milestone", "behavior", "sleep"],
+                "description": (
+                    "growth — вес/рост; health — самочувствие/симптомы; "
+                    "milestone — новый навык/веха развития; behavior — поведение/"
+                    "настроение/свободная заметка; sleep — сон, засыпание, пробуждение"
+                ),
+            },
+            "note": {
+                "type": "string",
+                "description": "Краткая запись для дневника своими словами по-русски, 1-2 предложения",
+            },
+            "weight_kg": {"type": "number", "description": "вес в кг, если упомянут в НОВОМ сообщении"},
+            "height_cm": {"type": "number", "description": "рост в см, если упомянут в НОВОМ сообщении"},
+            "occurred_at": {
+                "type": "string",
+                "description": (
+                    "Дата события в формате YYYY-MM-DD — указывай ТОЛЬКО если родитель "
+                    "явно назвал другую дату, а не 'сегодня' (например 'вчера', "
+                    "'20 ноября'). Если дата не названа явно — не указывай это поле вообще."
+                ),
+            },
+        },
+        "required": ["category", "note"],
+    },
+}
+
+ENTRY_SYSTEM_PROMPT_TEMPLATE = """\
+Ты — часть приватного Telegram-дневника для родителей {child_name} ({age}). Это по сути \
+чат с тобой: родитель пишет что угодно в свободной форме — вопрос, новость о весе/росте, \
+самочувствии, новом навыке, поведении, сне — а ты отвечаешь по-человечески, как в обычном \
+разговоре, а не шаблонной квитанцией.
+
+Сегодня: {today}.
+
+На каждое НОВОЕ сообщение:
+1. Ответь родителю естественно и по существу: прокомментируй, порадуйся, ответь на вопрос, \
+при уместности дай контекст по возрасту. Не пиши "Записано" или подобные канцелярские \
+квитанции — это настоящий ответ в чате, а не подтверждение системы.
+2. Если в НОВОМ сообщении есть что сохранить в дневник (цифры роста/веса, событие, симптом, \
+навык, факт о сне или поведении) — вызови log_entry с данными ИЗ ЭТОГО сообщения. Если родитель \
+упомянул другую дату события ("вчера", "20 ноября") — укажи её в occurred_at; если дата не \
+названа явно, occurred_at не указывай вообще.
+3. Если сообщение — чистый вопрос без новой фактической информации, НЕ вызывай log_entry, \
+просто ответь, опираясь на историю записей ниже (если она передана).
+4. Если тебе передали предыдущие записи для контекста — это только контекст, не создавай по \
+ним новых log_entry.
+
+Жёсткие ограничения: никогда не ставь диагнозов и не давай медицинских рекомендаций по лечению \
+или дозировкам; при тревожных признаках прямо скажи, что это стоит обсудить с педиатром, и не \
+оценивай серьёзность сам; если данных недостаточно для вывода — так и скажи.
+
+Отвечай по-русски, кратко, без воды.\
 """
 
 
@@ -82,44 +156,60 @@ async def evaluate(logs_text: str, question: str | None = None) -> str:
     return _extract_text(response.content)
 
 
-# "growth" сюда намеренно не входит: эта категория должна попадать в БД только
-# через явный числовой разбор (parse_growth в logs.py), иначе weight_kg/
-# height_cm останутся пустыми и запись не попадёт в график.
-_CLASSIFIABLE_CATEGORIES = {"health", "milestone", "behavior", "sleep"}
+async def process_message(
+    text: str | None = None,
+    image_bytes: bytes | None = None,
+    caption: str | None = None,
+    history_text: str | None = None,
+) -> dict:
+    """Единый вызов для свободного ввода: Клод одновременно отвечает по-человечески
+    (как в чате) и, если есть что сохранить, вызывает log_entry со структурированными
+    данными. Возвращает {"reply": str, "entry": dict | None}.
 
-_CATEGORY_HINTS = """\
-health — самочувствие, болезнь, симптомы
-milestone — новый навык, что-то получилось впервые, веха развития
-behavior — поведение, настроение, свободная заметка
-sleep — сон, засыпание, пробуждение, качество сна\
-"""
+    history_text (опционально) — недавние записи дневника для контекста, чтобы ответ
+    мог учитывать историю (например, сравнить новый вес с предыдущим), а не только
+    текущее сообщение."""
+    content: list[dict] = []
+    if image_bytes:
+        image_b64 = base64.standard_b64encode(image_bytes).decode("ascii")
+        content.append(
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/jpeg", "data": image_b64},
+            }
+        )
 
+    user_text = text or caption or "Фото без подписи."
+    parts = []
+    if history_text:
+        parts.append(f"Предыдущие записи в дневнике (контекст, не для повторного сохранения):\n{history_text}")
+        parts.append("")
+    parts.append(f"Новое сообщение от родителя:\n{user_text}")
+    content.append({"type": "text", "text": "\n".join(parts)})
 
-async def classify_category(text: str) -> str:
-    """Дешёвая и быстрая классификация свободного текста в одну из категорий.
-
-    Отдельная модель (CLASSIFIER_MODEL, по умолчанию Haiku) — задача тривиальная,
-    Sonnet для неё избыточен и дороже. При неожиданном ответе модели откатываемся
-    на "behavior" как самый безопасный общий вариант."""
-    response = await _client.messages.create(
-        model=CLASSIFIER_MODEL,
-        max_tokens=64,
-        system=(
-            "Ты классифицируешь короткую заметку родителей о ребёнке в ровно одну "
-            f"категорию:\n{_CATEGORY_HINTS}\n\n"
-            "Ответь ОДНИМ словом — ключом категории, без пояснений и знаков препинания."
-        ),
-        messages=[{"role": "user", "content": text}],
+    system = ENTRY_SYSTEM_PROMPT_TEMPLATE.format(
+        child_name=CHILD_NAME, age=_age_str(), today=date.today().isoformat()
     )
-    guess = _extract_text(response.content).strip().lower()
-    return guess if guess in _CLASSIFIABLE_CATEGORIES else "behavior"
+
+    response = await _client.messages.create(
+        model=ANTHROPIC_MODEL,
+        max_tokens=1024,
+        system=system,
+        tools=[LOG_TOOL],
+        messages=[{"role": "user", "content": content}],
+    )
+
+    return {
+        "reply": _extract_text(response.content),
+        "entry": _extract_tool_input(response.content, "log_entry"),
+    }
 
 
 async def describe_photo(image_bytes: bytes, caption: str | None = None) -> str:
     """Отдаёт фото Клоду с просьбой коротко описать, что на нём видно, по-русски.
 
-    Используется как замена текстовой заметке — результат сохраняется как note,
-    без хранения самого файла (проще и не требует отдельного места в Volume)."""
+    Используется в ручном сценарии (после выбора категории через меню) — результат
+    сохраняется как note, без хранения самого файла."""
     image_b64 = base64.standard_b64encode(image_bytes).decode("ascii")
 
     prompt = (

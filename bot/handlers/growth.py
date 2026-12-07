@@ -20,11 +20,25 @@ router = Router(name="growth")
 async def _fetch_growth_points() -> list:
     db = get_connection()
     async with db.execute(
-        "SELECT weight_kg, height_cm, created_at FROM logs "
+        "SELECT weight_kg, height_cm, created_at, occurred_at FROM logs "
         "WHERE category = 'growth' AND weight_kg IS NOT NULL AND height_cm IS NOT NULL "
-        "ORDER BY created_at",
+        "ORDER BY COALESCE(occurred_at, created_at)",
     ) as cursor:
         return await cursor.fetchall()
+
+
+def _point_date(row) -> datetime:
+    """occurred_at (дата, названная родителем, например «20 ноября») важнее
+    created_at (момент, когда сообщение реально пришло боту) — если она есть,
+    график должен показывать событие на правильном месте оси X, а не на дне
+    отправки сообщения."""
+    raw = row["occurred_at"] or row["created_at"]
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        # occurred_at — просто "YYYY-MM-DD" без времени; на старых Python
+        # fromisoformat такое не ест, разбираем вручную на всякий случай.
+        return datetime.strptime(raw[:10], "%Y-%m-%d")
 
 
 def _render_chart(dates: list[datetime], weights: list[float], heights: list[float]) -> bytes:
@@ -65,7 +79,7 @@ async def growth_chart(callback: CallbackQuery) -> None:
         )
         return
 
-    dates = [datetime.fromisoformat(r["created_at"]) for r in rows]
+    dates = [_point_date(r) for r in rows]
     weights = [r["weight_kg"] for r in rows]
     heights = [r["height_cm"] for r in rows]
 

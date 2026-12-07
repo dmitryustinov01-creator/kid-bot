@@ -9,19 +9,19 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from bot.claude_client import classify_category
-from bot.handlers.evaluation import run_evaluation
+from bot.claude_client import process_message
+from bot.handlers.evaluation import fetch_recent_logs
 from bot.handlers.logs import parse_growth, store_log
 from bot.keyboards import CATEGORY_TITLES, category_only_kb, main_menu_kb
-from bot.states import PendingLogStates
 
 router = Router(name="autodetect")
 
-# "7.2 65" / "7,2 65" — однозначно похоже на вес+рост, классификатор не нужен.
+# "7.2 65" / "7,2 65" — однозначно похоже на вес+рост без даты или контекста:
+# не тратим вызов Клода на самый частый и самый однозначный случай.
 _NUMERIC_PATTERN = re.compile(r"^\s*\d+(?:[.,]\d+)?\s+\d+(?:[.,]\d+)?\s*$")
 
-# Грубый, заведомо неполный список — чтобы не тратить вызов API и не спрашивать
-# подтверждение на простые реплики, которые явно не запись в дневник.
+# Грубый, заведомо неполный список — чтобы не тратить вызов API на простые
+# реплики, которые явно не запись в дневник и не вопрос.
 _FILLER_PHRASES = {
     "привет", "здравствуй", "здравствуйте", "добрый день", "доброе утро",
     "добрый вечер", "спасибо", "пожалуйста", "ок", "окей", "хорошо", "ладно",
@@ -29,19 +29,42 @@ _FILLER_PHRASES = {
 }
 
 
-class ConfirmCB(CallbackData, prefix="confirm"):
-    action: str  # save | pick
+class FixCB(CallbackData, prefix="fix"):
+    log_id: int
 
 
-def _confirm_kb(category: str) -> InlineKeyboardMarkup:
+def _fix_kb(log_id: int) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(
-        text=f"✅ Сохранить как {CATEGORY_TITLES[category]}",
-        callback_data=ConfirmCB(action="save"),
-    )
-    kb.button(text="🔄 Другая категория", callback_data=ConfirmCB(action="pick"))
+    kb.button(text="✏️ Не та категория — исправить", callback_data=FixCB(log_id=log_id))
     kb.adjust(1)
     return kb.as_markup()
+
+
+async def _handle_result(message: Message, result: dict, fallback_reply: str) -> None:
+    entry = result.get("entry")
+    reply = result.get("reply") or fallback_reply
+
+    if not entry:
+        # Либо чистый вопрос, либо Клод не нашёл, что сохранять — просто отвечаем.
+        await message.answer(reply, reply_markup=main_menu_kb())
+        return
+
+    category = entry.get("category") or "behavior"
+    if category not in CATEGORY_TITLES:
+        category = "behavior"
+
+    await store_log(
+        message,
+        message.from_user.id,
+        message.from_user.first_name,
+        category,
+        entry.get("note") or fallback_reply,
+        entry.get("weight_kg"),
+        entry.get("height_cm"),
+        entry.get("occurred_at"),
+        confirmation=reply,
+        reply_markup_factory=_fix_kb,
+    )
 
 
 # StateFilter(None) — важно: это должно срабатывать ТОЛЬКО когда пользователь
@@ -56,6 +79,7 @@ async def auto_detect(message: Message, state: FSMContext) -> None:
         return
 
     if _NUMERIC_PATTERN.match(text):
+        # Голый "вес рост" без даты/контекста — Клод тут не нужен вообще.
         weight_kg, height_cm = parse_growth(text)  # по паттерну всегда распарсится
         note = f"Вес {weight_kg:g} кг, рост {height_cm:g} см"
         await store_log(
@@ -64,54 +88,49 @@ async def auto_detect(message: Message, state: FSMContext) -> None:
         )
         return
 
-    if text.rstrip().endswith("?"):
-        # Вопрос, а не запись для дневника — тот же путь, что и кнопка
-        # "❓ Спросить Клода", только без необходимости сначала её нажимать.
-        await run_evaluation(message, message.from_user.id, question=text)
-        return
-
     await message.bot.send_chat_action(message.chat.id, "typing")
     try:
-        category = await classify_category(text)
+        history_text = await fetch_recent_logs()
+        result = await process_message(text=text, history_text=history_text or None)
     except Exception as exc:
         await message.answer(
-            f"Не получилось определить категорию: {type(exc).__name__}: {str(exc)[:300]}\n\n"
-            "Проверь ANTHROPIC_API_KEY и баланс кредитов — выбери категорию вручную:",
+            f"Не получилось получить ответ от Клода: {type(exc).__name__}: {str(exc)[:300]}\n\n"
+            "Проверь ANTHROPIC_API_KEY и баланс кредитов — или открой /menu и добавь вручную.",
             reply_markup=main_menu_kb(),
         )
         raise
 
-    # И текст, и угаданную категорию держим в FSM, а не в callback_data: Telegram
-    # ограничивает размер payload кнопки, свободный текст там не поместится.
-    await state.update_data(pending_text=text, pending_category=category)
-    await state.set_state(PendingLogStates.waiting_for_confirmation)
-    await message.answer(
-        f"Похоже на «{CATEGORY_TITLES[category]}». Сохранить сюда?",
-        reply_markup=_confirm_kb(category),
-    )
+    await _handle_result(message, result, fallback_reply="Записал.")
 
 
-@router.callback_query(
-    PendingLogStates.waiting_for_confirmation, ConfirmCB.filter(F.action == "save")
-)
-async def confirm_save(callback: CallbackQuery, state: FSMContext) -> None:
-    data = await state.get_data()
-    await state.clear()
-    await callback.answer()
-    await store_log(
-        callback.message,
-        callback.from_user.id,
-        callback.from_user.first_name,
-        data["pending_category"],
-        data["pending_text"],
-    )
+@router.message(StateFilter(None), F.photo)
+async def auto_detect_photo(message: Message) -> None:
+    photo = message.photo[-1]
+    image_buf = await message.bot.download(photo.file_id)
+
+    await message.bot.send_chat_action(message.chat.id, "typing")
+    try:
+        history_text = await fetch_recent_logs()
+        result = await process_message(
+            image_bytes=image_buf.read(),
+            caption=message.caption,
+            history_text=history_text or None,
+        )
+    except Exception as exc:
+        await message.answer(
+            f"Не получилось обработать фото: {type(exc).__name__}: {str(exc)[:300]}\n\n"
+            "Проверь ANTHROPIC_API_KEY и баланс кредитов, или опиши текстом.",
+            reply_markup=main_menu_kb(),
+        )
+        raise
+
+    await _handle_result(message, result, fallback_reply="[Фото]")
 
 
-@router.callback_query(
-    PendingLogStates.waiting_for_confirmation, ConfirmCB.filter(F.action == "pick")
-)
-async def confirm_pick(callback: CallbackQuery, state: FSMContext) -> None:
-    # pending_text остаётся в state — bot/handlers/logs.py::start_log проверяет
-    # его и сохранит сразу с выбранной категорией, не спрашивая текст повторно.
-    await callback.message.edit_text("Выбери категорию:", reply_markup=category_only_kb())
+@router.callback_query(FixCB.filter())
+async def fix_category(callback: CallbackQuery, callback_data: FixCB, state: FSMContext) -> None:
+    # log_id остаётся в state — bot/handlers/logs.py::start_log подхватит его и
+    # обновит категорию уже сохранённой записи, не создавая новую.
+    await state.update_data(fix_log_id=callback_data.log_id)
+    await callback.message.edit_text("Какая категория на самом деле?", reply_markup=category_only_kb())
     await callback.answer()

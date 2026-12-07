@@ -34,7 +34,8 @@ async def init_db() -> aiosqlite.Connection:
             note TEXT NOT NULL,
             weight_kg REAL,
             height_cm REAL,
-            created_at TEXT NOT NULL
+            created_at TEXT NOT NULL,
+            occurred_at TEXT
         );
 
         CREATE INDEX IF NOT EXISTS idx_logs_category_date
@@ -52,6 +53,9 @@ async def init_db() -> aiosqlite.Connection:
     # Апгрейд уже существующей (развёрнутой) БД, в которой этих колонок нет.
     await _ensure_column(_connection, "logs", "weight_kg", "REAL")
     await _ensure_column(_connection, "logs", "height_cm", "REAL")
+    # occurred_at — дата события, если родитель назвал другую дату, чем сегодня
+    # (например, "20 ноября"); NULL означает "смотреть на created_at".
+    await _ensure_column(_connection, "logs", "occurred_at", "TEXT")
     await _connection.commit()
     return _connection
 

@@ -28,39 +28,20 @@ async def start_log(
     callback: CallbackQuery, callback_data: CategoryCB, state: FSMContext
 ) -> None:
     data = await state.get_data()
-    pending_text = data.get("pending_text")
+    fix_log_id = data.get("fix_log_id")
 
-    if pending_text is not None:
-        # Сюда попадаем после "🔄 Другая категория" в автоопределении — текст
-        # уже есть, спрашивать его снова не нужно, просто сохраняем с новой
-        # категорией. callback.from_user — это человек, который жмёт кнопку
-        # сейчас (не обязательно автор исходного сообщения, если вдруг жмёт
-        # второй родитель) — именно его и пишем автором.
+    if fix_log_id is not None:
+        # Сюда попадаем после "✏️ Не та категория" в автоопределении — запись уже
+        # сохранена, просто меняем ей категорию, текст и дату не трогаем.
         await state.clear()
-        category = callback_data.category
-        weight_kg = height_cm = None
-        if category == "growth":
-            parsed = parse_growth(pending_text)
-            if parsed is None:
-                await callback.answer()
-                await callback.message.edit_text(
-                    "Это не похоже на «вес рост» (два числа) — открой /menu и добавь "
-                    "через «📏 Рост и вес» обычным способом."
-                )
-                return
-            weight_kg, height_cm = parsed
-            note = f"Вес {weight_kg:g} кг, рост {height_cm:g} см"
-        else:
-            note = pending_text
+        db = get_connection()
+        await db.execute(
+            "UPDATE logs SET category = ? WHERE id = ?", (callback_data.category, fix_log_id)
+        )
+        await db.commit()
         await callback.answer()
-        await store_log(
-            callback.message,
-            callback.from_user.id,
-            callback.from_user.first_name,
-            category,
-            note,
-            weight_kg,
-            height_cm,
+        await callback.message.edit_text(
+            f"Исправлено на «{CATEGORY_TITLES[callback_data.category]}» ✅"
         )
         return
 
@@ -113,21 +94,32 @@ async def store_log(
     note: str,
     weight_kg: float | None = None,
     height_cm: float | None = None,
-) -> None:
-    """Пишет запись в БД и шлёт подтверждение+уведомление.
+    occurred_at: str | None = None,
+    confirmation: str | None = None,
+    reply_markup_factory=None,
+) -> int:
+    """Пишет запись в БД и шлёт подтверждение+уведомление. Возвращает id записи.
 
     author_id/author_name передаются явно (а не читаются из answer_target.from_user),
-    потому что answer_target для коллбэков — это сообщение БОТА, а не пользователя."""
+    потому что answer_target для коллбэков — это сообщение БОТА, а не пользователя.
+
+    confirmation — текст подтверждения вместо дефолтного "Записано ✅" (используется
+    автоопределением, чтобы показать настоящий ответ Клода, а не канцелярскую квитанцию).
+    reply_markup_factory(log_id) — если задан, строит клавиатуру по id свежей записи
+    (например, кнопку "исправить категорию"); иначе используется main_menu_kb()."""
     db = get_connection()
     now = datetime.now(timezone.utc).isoformat()
-    await db.execute(
-        "INSERT INTO logs (author_id, category, note, weight_kg, height_cm, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (author_id, category, note, weight_kg, height_cm, now),
+    cursor = await db.execute(
+        "INSERT INTO logs (author_id, category, note, weight_kg, height_cm, created_at, occurred_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (author_id, category, note, weight_kg, height_cm, now, occurred_at),
     )
     await db.commit()
-    await answer_target.answer("Записано ✅", reply_markup=main_menu_kb())
+    log_id = cursor.lastrowid
+    markup = reply_markup_factory(log_id) if reply_markup_factory else main_menu_kb()
+    await answer_target.answer(confirmation or "Записано ✅", reply_markup=markup)
     await _notify_other_parent(answer_target, author_id, author_name, category)
+    return log_id
 
 
 @router.message(LogStates.waiting_for_note)

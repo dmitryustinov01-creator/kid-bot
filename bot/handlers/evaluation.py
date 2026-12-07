@@ -17,7 +17,7 @@ router = Router(name="evaluation")
 MAX_MESSAGE_LENGTH = 4000
 
 
-async def _fetch_recent_logs() -> str:
+async def fetch_recent_logs() -> str:
     db = get_connection()
     since = (datetime.now(timezone.utc) - timedelta(days=EVALUATION_WINDOW_DAYS)).isoformat()
     async with db.execute(
@@ -38,7 +38,7 @@ async def _fetch_recent_logs() -> str:
 
 
 async def run_evaluation(answer_target: Message, user_id: int, question: str | None) -> None:
-    logs_text = await _fetch_recent_logs()
+    logs_text = await fetch_recent_logs()
     if not logs_text:
         await answer_target.answer(
             f"За последние {EVALUATION_WINDOW_DAYS} дней записей ещё нет — нечего оценивать.",
