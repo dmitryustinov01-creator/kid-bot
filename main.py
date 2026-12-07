@@ -9,7 +9,7 @@ from aiogram.enums import ParseMode
 
 from bot.config import BOT_TOKEN
 from bot.database import close_db, init_db
-from bot.handlers import evaluation, fallback, growth, logs
+from bot.handlers import autodetect, evaluation, fallback, growth, logs
 from bot.middlewares import AccessMiddleware
 
 logging.basicConfig(level=logging.INFO)
@@ -26,6 +26,10 @@ async def main() -> None:
     dp.include_router(logs.router)
     dp.include_router(growth.router)
     dp.include_router(evaluation.router)
+    # autodetect должен стоять перед fallback: он ловит свободный текст без
+    # активного состояния (StateFilter(None)), а fallback — это безусловный
+    # catch-all, который иначе перехватит всё раньше.
+    dp.include_router(autodetect.router)
     dp.include_router(fallback.router)
 
     try:

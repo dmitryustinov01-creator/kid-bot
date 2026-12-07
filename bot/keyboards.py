@@ -22,6 +22,16 @@ CATEGORY_TITLES = {
 }
 
 
+def category_only_kb() -> InlineKeyboardMarkup:
+    """Только категории, без кнопок оценки — используется при ручной коррекции
+    категории, которую бот определил сам, чтобы не терять текст заметки."""
+    kb = InlineKeyboardBuilder()
+    for key, title in CATEGORY_TITLES.items():
+        kb.button(text=title, callback_data=CategoryCB(category=key))
+    kb.adjust(1)
+    return kb.as_markup()
+
+
 def main_menu_kb() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for key, title in CATEGORY_TITLES.items():

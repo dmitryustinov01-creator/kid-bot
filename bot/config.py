@@ -25,6 +25,10 @@ if not ANTHROPIC_API_KEY:
 
 ANTHROPIC_MODEL: str = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 
+# Отдельная (дешёвая/быстрая) модель для автоопределения категории свободного
+# текста — задача тривиальная, Sonnet для нее избыточен.
+CLASSIFIER_MODEL: str = os.getenv("CLASSIFIER_MODEL", "claude-haiku-5-5")
+
 # user_id обоих родителей через запятую. Свой id можно узнать у @userinfobot.
 _raw_ids = os.getenv("ALLOWED_USER_IDS", "")
 ALLOWED_USER_IDS: set[int] = {int(x) for x in _raw_ids.split(",") if x.strip()}

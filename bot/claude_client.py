@@ -5,7 +5,13 @@ from datetime import date
 
 from anthropic import AsyncAnthropic
 
-from bot.config import ANTHROPIC_API_KEY, ANTHROPIC_MODEL, CHILD_BIRTH_DATE, CHILD_NAME
+from bot.config import (
+    ANTHROPIC_API_KEY,
+    ANTHROPIC_MODEL,
+    CHILD_BIRTH_DATE,
+    CHILD_NAME,
+    CLASSIFIER_MODEL,
+)
 
 _client = AsyncAnthropic(api_key=ANTHROPIC_API_KEY)
 
@@ -66,6 +72,39 @@ async def evaluate(logs_text: str, question: str | None = None) -> str:
         messages=[{"role": "user", "content": "\n".join(user_parts)}],
     )
     return response.content[0].text
+
+
+# "growth" сюда намеренно не входит: эта категория должна попадать в БД только
+# через явный числовой разбор (parse_growth в logs.py), иначе weight_kg/
+# height_cm останутся пустыми и запись не попадёт в график.
+_CLASSIFIABLE_CATEGORIES = {"health", "milestone", "behavior", "sleep"}
+
+_CATEGORY_HINTS = """\
+health — самочувствие, болезнь, симптомы
+milestone — новый навык, что-то получилось впервые, веха развития
+behavior — поведение, настроение, свободная заметка
+sleep — сон, засыпание, пробуждение, качество сна\
+"""
+
+
+async def classify_category(text: str) -> str:
+    """Дешёвая и быстрая классификация свободного текста в одну из категорий.
+
+    Отдельная модель (CLASSIFIER_MODEL, по умолчанию Haiku) — задача тривиальная,
+    Sonnet для неё избыточен и дороже. При неожиданном ответе модели откатываемся
+    на "behavior" как самый безопасный общий вариант."""
+    response = await _client.messages.create(
+        model=CLASSIFIER_MODEL,
+        max_tokens=8,
+        system=(
+            "Ты классифицируешь короткую заметку родителей о ребёнке в ровно одну "
+            f"категорию:\n{_CATEGORY_HINTS}\n\n"
+            "Ответь ОДНИМ словом — ключом категории, без пояснений и знаков препинания."
+        ),
+        messages=[{"role": "user", "content": text}],
+    )
+    guess = response.content[0].text.strip().lower()
+    return guess if guess in _CLASSIFIABLE_CATEGORIES else "behavior"
 
 
 async def describe_photo(image_bytes: bytes, caption: str | None = None) -> str:

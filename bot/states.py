@@ -9,3 +9,9 @@ class LogStates(StatesGroup):
 
 class EvaluationStates(StatesGroup):
     waiting_for_question = State()
+
+
+class PendingLogStates(StatesGroup):
+    """Ожидание подтверждения категории, которую бот определил сам (без кнопки)."""
+
+    waiting_for_confirmation = State()
