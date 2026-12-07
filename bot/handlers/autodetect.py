@@ -66,10 +66,10 @@ async def auto_detect(message: Message, state: FSMContext) -> None:
     await message.bot.send_chat_action(message.chat.id, "typing")
     try:
         category = await classify_category(text)
-    except Exception:
+    except Exception as exc:
         await message.answer(
-            "Не получилось определить категорию автоматически (проверь "
-            "ANTHROPIC_API_KEY) — выбери вручную:",
+            f"Не получилось определить категорию: {type(exc).__name__}: {str(exc)[:300]}\n\n"
+            "Проверь ANTHROPIC_API_KEY и баланс кредитов — выбери категорию вручную:",
             reply_markup=main_menu_kb(),
         )
         raise

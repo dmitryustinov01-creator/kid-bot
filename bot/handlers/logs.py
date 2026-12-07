@@ -141,7 +141,8 @@ async def save_log(message: Message, state: FSMContext) -> None:
         parsed = parse_growth(message.text) if message.text else None
         if parsed is None:
             await message.answer(
-                "Не понял формат. Пришли вес и рост через пробел, например: 7.2 65"
+                "Не понял формат. Пришли вес и рост через пробел — сначала вес в кг, "
+                "потом рост в см, например: 7.2 65.\nИли отправь /menu, чтобы отменить."
             )
             return
         weight_kg, height_cm = parsed
@@ -152,10 +153,10 @@ async def save_log(message: Message, state: FSMContext) -> None:
         await message.bot.send_chat_action(message.chat.id, "typing")
         try:
             description = await describe_photo(image_buf.read(), caption=message.caption)
-        except Exception:
+        except Exception as exc:
             await message.answer(
-                "Не получилось обработать фото — проверь ANTHROPIC_API_KEY и попробуй ещё раз, "
-                "или опиши текстом."
+                f"Не получилось обработать фото: {type(exc).__name__}: {str(exc)[:300]}\n\n"
+                "Проверь ANTHROPIC_API_KEY и баланс кредитов, или опиши текстом."
             )
             raise
         note = f"[Фото] {description}"

@@ -49,9 +49,10 @@ async def _run_evaluation(answer_target: Message, user_id: int, question: str | 
     await answer_target.bot.send_chat_action(answer_target.chat.id, "typing")
     try:
         response_text = await evaluate(logs_text, question=question)
-    except Exception:
+    except Exception as exc:
         await answer_target.answer(
-            "Не получилось получить оценку от Клода — проверь ANTHROPIC_API_KEY и попробуй ещё раз.",
+            f"Не получилось получить оценку от Клода: {type(exc).__name__}: {str(exc)[:300]}\n\n"
+            "Проверь ANTHROPIC_API_KEY и баланс кредитов на console.anthropic.com.",
             reply_markup=main_menu_kb(),
         )
         raise
